@@ -3,44 +3,28 @@ const auth = require("../lib/auth");
 const prices = require("../lib/prices");
 const ledger = require("../lib/ledger");
 const pricing = require("../lib/pricing");
-const supplier = require("../lib/supplier");
 const wallet = require("../lib/wallet");
 const pay = require("../lib/paystack");
+const lists = require("../lib/orderlists");
+const walletorders = require("../lib/walletorders");
 
 function k(name) {
   return pay.ns() + name;
 }
 
 const PHONE = /^0[789][01]\d{8}$/;
-const PENDING = ["pending", "initiated", "processing"];
 
+// What the customer is told. Pending is never described as failed, and a refund is only mentioned once it happened.
 function view(o) {
+  let message = "";
+  if (o.delivery === "pending") message = "Your order is being processed. We will update it shortly.";
+  else if (o.delivery === "failed" && o.cancelled) message = "This purchase did not complete. You were not charged.";
+  else if (o.delivery === "failed" && o.refunded) message = "Delivery failed. Your wallet was refunded.";
+  else if (o.delivery === "failed") message = "Delivery failed. Your refund is being processed.";
   return {
     reference: o.reference, status: o.delivery, plan: o.plan, phone: o.phone,
-    amount: o.amount, createdAt: o.createdAt, refunded: !!o.refunded,
-    message: o.delivery === "failed" ? "Delivery failed. Your wallet was refunded." : ""
+    amount: o.amount, createdAt: o.createdAt, refunded: !!o.refunded, message: message
   };
-}
-
-// Records what the supplier said. Refunds the wallet once if delivery truly failed.
-async function apply(order, result) {
-  if (order.delivery === "delivered" || order.delivery === "failed") return order;
-  const st = String(result.status || "");
-  order.detail = result.detail || order.detail || "";
-  if (typeof result.commission === "number") order.commission = result.commission;
-  if (typeof result.cost === "number") order.cost = result.cost;
-  order.updatedAt = new Date().toISOString();
-  if (st === "delivered") {
-    order.delivery = "delivered";
-  } else if (PENDING.indexOf(st) >= 0) {
-    order.delivery = "pending";
-  } else {
-    order.delivery = "failed";
-    await ledger.refundOnce(order.buyerPhone, order.reference, order.amount);
-    order.refunded = true;
-  }
-  await store.set(k("order:" + order.reference), order);
-  return order;
 }
 
 module.exports = async (req, res) => {
@@ -80,49 +64,41 @@ module.exports = async (req, res) => {
         reference: ref, planId: plan.id, plan: plan.network + " " + plan.label,
         phone: phone, amount: charge, listPrice: plan.price,
         buyer: isReseller ? "reseller" : "customer", buyerPhone: user.phone,
-        source: "wallet", delivery: "pending", createdAt: new Date().toISOString()
+        source: "wallet", mode: pay.keyMode(), sends: 0, delivery: "pending", createdAt: new Date().toISOString()
       };
 
+      // 1. Claim the order. A repeated request with the same id gets the same order back and cannot charge twice.
       const claimed = await store.setNx(k("order:" + ref), order);
       if (!claimed) {
         const old = await store.get(k("order:" + ref));
         if (!old || old.buyerPhone !== user.phone) return res.status(409).json({ error: "Request id already used." });
-        return res.status(200).json({ order: view(old), balance: await wallet.balance(user.phone) });
+        const r = await walletorders.progress(ref, { allowSend: true });
+        return res.status(200).json({ order: view(r.order || old), balance: await wallet.balance(user.phone) });
       }
-
-      const paid = await ledger.debit(user.phone, charge);
-      if (!paid) {
+      // 2. Put it on the work list BEFORE taking money, so a crash can always be found and finished.
+      await lists.pendingAdd(order);
+      // 3. Charge the wallet. One database step: balance, history entry and "charged" marker together.
+      const charged = await ledger.debit(user.phone, charge, ref, order.plan);
+      if (charged === 0) {
         await store.del(k("order:" + ref));
+        await lists.pendingRemove(ref);
         return res.status(402).json({ error: "Insufficient balance. Fund your wallet first." });
       }
-      await ledger.record(user.phone, ref, { type: "buy", amount: charge, at: order.createdAt, reference: ref, plan: order.plan });
-      await store.addToList(k("orders"), Date.parse(order.createdAt), ref);
-      await store.addToList(k("uorders:" + user.phone), Date.parse(order.createdAt), ref);
-
-      let result;
-      try {
-        result = await supplier.deliver(plan, phone, supplier.makeRequestId(order.createdAt, ref));
-      } catch (e) {
-        result = { status: "pending", detail: "supplier unreachable" };
-      }
-      if (result.status === "failed" && /HTTP|unreachable|error/i.test(result.detail || "")) {
-        result.status = "pending";
-      }
-      await apply(order, result);
-      return res.status(200).json({ order: view(order), balance: await wallet.balance(user.phone) });
+      // 4. Send it, carefully (lib/delivery.js decides).
+      const r = await walletorders.progress(ref, { allowSend: true });
+      return res.status(200).json({ order: view(r.order || order), balance: await wallet.balance(user.phone) });
     }
 
     if (b.action === "status") {
       const ref = String(b.reference || "");
       if (!/^WP-[A-Za-z0-9]+$/.test(ref)) return res.status(400).json({ error: "Bad reference" });
+      if ((await store.incrWithExpiry("rl:status:" + user.phone, 60)) > 60) {
+        return res.status(429).json({ error: "Too many checks. Wait a minute." });
+      }
       const order = await store.get(k("order:" + ref));
       if (!order || order.buyerPhone !== user.phone) return res.status(404).json({ error: "Order not found" });
-      if (order.delivery === "pending") {
-        let chk = { status: "unknown" };
-        try { chk = await supplier.check(supplier.makeRequestId(order.createdAt, ref)); } catch (e) {}
-        if (chk.status !== "unknown") await apply(order, chk);
-      }
-      return res.status(200).json({ order: view(order), balance: await wallet.balance(user.phone) });
+      const r = await walletorders.progress(ref, { allowSend: true });
+      return res.status(200).json({ order: view(r.order || order), balance: await wallet.balance(user.phone) });
     }
 
     return res.status(400).json({ error: "Unknown action" });
