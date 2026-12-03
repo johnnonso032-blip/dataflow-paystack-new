@@ -2,13 +2,11 @@ const { fulfil } = require("../lib/fulfil");
 const wallet = require("../lib/wallet");
 const store = require("../lib/store");
 const pay = require("../lib/paystack");
+const intents = require("../lib/intents");
 
-function getField(tx, name) {
-  const fields = (tx.metadata && tx.metadata.custom_fields) || [];
-  const f = fields.find(function (x) { return x.variable_name === name; });
-  return f ? String(f.value).trim() : "";
-}
-
+// Replying 200 tells Paystack "done, do not send this again".
+// Replying 503 (or 500) tells Paystack "not finished, please send it again later".
+// Every step below is safe to repeat, so retries can never credit or deliver twice.
 async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ received: false });
   try {
@@ -35,22 +33,32 @@ async function handler(req, res) {
       return res.status(200).json({ received: true, ignored: true });
     }
 
-    // 3. Never act on the webhook text itself. Ask Paystack, then act on its answer.
-    const v = await pay.verify(ref);
-    if (!v.ok) {
-      if (v.config) return res.status(503).json({ received: false });
-      console.error("WEBHOOK for a payment Paystack could not confirm:", ref, v.message);
+    // 3. Only payments for orders our own server created. Anything else is ignored for good.
+    const intent = await intents.get(ref);
+    if (!intent) {
+      console.error("WEBHOOK for a payment with no saved order:", ref);
       return res.status(200).json({ received: true, ignored: true });
     }
 
-    await store.setNx("hook:" + ref, { at: new Date().toISOString() });
-
-    // 4. Repeats are safe: wallet credit is once per payment, and delivery is once per payment.
-    if (getField(v.tx, "purpose") === "wallet") {
-      await wallet.fundFromPaystack(ref);
-    } else {
-      await fulfil(ref);
+    // 4. Ask Paystack; never act on the webhook text itself.
+    const v = await pay.verify(ref);
+    if (!v.ok) {
+      // Temporary (Paystack busy, unreachable, not ready, our settings): ask Paystack to send it again.
+      if (v.retry) return res.status(503).json({ received: false, retry: true });
+      console.error("WEBHOOK for a payment Paystack refused to confirm:", ref, v.message);
+      return res.status(200).json({ received: true, ignored: true });
     }
+
+    await store.setNx(pay.ns() + "hook:" + ref, { at: new Date().toISOString() });
+
+    // 5. Do the work. Final outcomes get 200. Temporary ones get 503 so Paystack tries again.
+    if (intent.kind === "wallet") {
+      const r = await wallet.fundFromPaystack(ref);
+      if (r.ok || !r.retry) return res.status(200).json({ received: true });
+      return res.status(503).json({ received: false, retry: true });
+    }
+    const out = await fulfil(ref);
+    if (out.retry) return res.status(503).json({ received: false, retry: true });
     return res.status(200).json({ received: true });
   } catch (e) {
     return res.status(500).json({ received: false });
