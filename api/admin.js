@@ -74,6 +74,10 @@ module.exports = async (req, res) => {
       const hooks = orderRefs.length ? await store.cmd(["MGET"].concat(orderRefs.map(function (r) { return NS + "hook:" + r; }))) : [];
       const hooked = hooks.filter(Boolean).length;
 
+      const supportRefs = await store.latest(NS + "support", 50);
+      const supportOrders = (await mget(supportRefs.map(function (r) { return NS + "order:" + r; }))).filter(Boolean);
+      const settleLast = await store.get(NS + "settle:last");
+
       const per = {};
       orders.forEach(function (o) {
         if (!o.buyerPhone) return;
@@ -86,6 +90,14 @@ module.exports = async (req, res) => {
         settings: set,
         mode: pay.keyMode() || "unknown",
         hooked: hooked,
+        settleLast: settleLast,
+        support: supportOrders.map(function (o) {
+          return {
+            reference: o.reference, plan: o.plan, phone: o.phone, amount: o.amount, status: o.delivery,
+            source: o.source || "paystack", buyerPhone: o.buyerPhone || "", createdAt: o.createdAt,
+            reason: (o.support && o.support.reason) || "", refunded: !!o.refunded
+          };
+        }),
         users: users.map(function (u) {
           return {
             name: u.name, phone: u.phone, email: u.email || "", createdAt: u.createdAt,
