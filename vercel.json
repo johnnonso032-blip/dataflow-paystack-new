@@ -1,5 +1,9 @@
 {
   "redirects": [
-    { "source": "/", "destination": "/app.html", "permanent": false }
+    { "source": "/", "destination": "/app.html", "permanent": false },
+    { "source": "/index.html", "destination": "/app.html", "permanent": false }
+  ],
+  "crons": [
+    { "path": "/api/settle", "schedule": "0 3 * * *" }
   ]
 }
