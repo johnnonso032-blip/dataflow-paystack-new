@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>QuickData Support</title>
+<style>
+:root{--p:#5b2be0;--bg:#f6f3ff;--card:#fff;--tx:#1d1537;--mut:#7a7394;--ok:#12a36b;--bad:#e5484d;--wait:#d98a00}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx);padding:14px;max-width:760px;margin:0 auto}
+h2{margin:6px 0 12px}
+.card{background:var(--card);border-radius:14px;padding:14px;margin:10px 0;box-shadow:0 1px 4px rgba(60,30,140,.08)}
+label{display:block;font-size:13px;color:var(--mut);margin:8px 0 4px}
+input[type=password],input[type=text]{width:100%;padding:12px;border:1px solid #d9d2f3;border-radius:10px;font-size:16px}
+button{background:var(--p);color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:15px;margin-top:10px}
+button.sec{background:#e9e2ff;color:var(--p)}
+.hide{display:none}
+.msg{color:var(--bad);font-size:14px;margin-top:8px;min-height:18px}
+.mut{color:var(--mut);font-size:13px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600}
+.pill.pending{background:#fff2d6;color:var(--wait)}
+.pill.failed{background:#ffe3e3;color:var(--bad)}
+.item{border-top:1px solid #eee8fb;padding:10px 0}
+.item:first-child{border-top:0}
+.reason{margin-top:6px;font-size:14px;background:#fff8e6;border-radius:8px;padding:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.k{background:#f6f3ff;border-radius:10px;padding:8px}
+.k b{display:block;font-size:18px}
+.banner{border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:8px}
+.banner.test{background:#fff2d6;color:#8a5b00}
+.banner.live{background:#e1f7ec;color:#0b6b46}
+</style>
+</head>
+<body>
+<h2>QuickData Support</h2>
+
+<div id="login" class="card">
+  <div class="mut">Orders that need a person to look at them. Enter the admin password.</div>
+  <label for="key">Admin password</label>
+  <input id="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label><input id="show" type="checkbox"> Show password</label>
+  <button id="go">Open</button>
+  <div class="msg" id="lmsg"></div>
+</div>
+
+<div id="dash" class="hide">
+  <div class="top"><b>Needs attention</b><div><button id="refresh" class="sec">Refresh</button> <button id="out" class="sec">Sign out</button></div></div>
+  <div class="msg" id="dmsg"></div>
+  <div id="banner"></div>
+  <div class="card" id="last"></div>
+  <div class="card"><div id="list"></div></div>
+</div>
+
+<script>
+(function () {
+  var key = "";
+  function $(i) { return document.getElementById(i); }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function naira(n) { return "\u20A6" + Number(n || 0).toLocaleString("en-NG"); }
+  function when(t) {
+    var d = new Date(t);
+    return isNaN(d.getTime()) ? "" : d.toLocaleString("en-NG", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  function show(login) {
+    $("login").classList.toggle("hide", !login);
+    $("dash").classList.toggle("hide", login);
+  }
+  function draw(d) {
+    $("banner").innerHTML = '<div class="banner ' + (d.mode === "live" ? "live" : "test") + '">Showing ' + esc(d.mode === "live" ? "LIVE" : "TEST") + " mode data</div>";
+    var s = d.settleLast;
+    $("last").innerHTML = s
+      ? "<b>Automatic settling</b><div class=\"mut\">Last run: " + esc(when(s.at)) + "</div><div class=\"grid\">" +
+        '<div class="k"><small>Delivered</small><b>' + esc(s.delivered) + "</b></div>" +
+        '<div class="k"><small>Refunded</small><b>' + esc(s.refunded) + "</b></div>" +
+        '<div class="k"><small>Still pending</small><b>' + esc(s.stillPending) + "</b></div>" +
+        '<div class="k"><small>Need a person</small><b>' + esc(s.needsPerson) + "</b></div></div>"
+      : "<b>Automatic settling</b><div class=\"mut\">It has not run yet. Check that the scheduler is set up.</div>";
+    var l = d.support || [];
+    $("list").innerHTML = l.length ? l.map(function (o) {
+      return '<div class="item"><b>' + esc(o.plan) + "</b> " + naira(o.amount) +
+        ' <span class="pill ' + esc(o.status) + '">' + esc(o.status) + "</span>" +
+        '<div class="mut">' + esc(o.phone) + " &middot; " + (o.source === "wallet" ? "Wallet" : "Card") + " &middot; " + esc(when(o.createdAt)) + "</div>" +
+        '<div class="reason">' + esc(o.reason) + "</div>" +
+        '<div class="mut">' + esc(o.reference) + "</div></div>";
+    }).join("") : '<div class="mut">Nothing needs attention right now.</div>';
+  }
+  function load() {
+    $("dmsg").textContent = "";
+    return fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-key": key },
+      body: JSON.stringify({ action: "overview" })
+    }).then(function (r) {
+      return r.json().then(function (d) { return { s: r.status, d: d }; });
+    }).then(function (x) {
+      if (x.s === 401) { key = ""; show(true); $("lmsg").textContent = "Wrong password."; return; }
+      if (x.s !== 200) { $("dmsg").textContent = "Could not load. Try again."; return; }
+      show(false); draw(x.d);
+    }).catch(function () { $("dmsg").textContent = "Could not connect. Try again."; });
+  }
+  $("show").onchange = function () { $("key").type = this.checked ? "text" : "password"; };
+  $("go").onclick = function () {
+    key = $("key").value.trim();
+    if (!key) { $("lmsg").textContent = "Enter the password."; return; }
+    $("lmsg").textContent = "";
+    $("key").value = "";
+    load();
+  };
+  $("refresh").onclick = load;
+  $("out").onclick = function () { key = ""; $("list").innerHTML = ""; show(true); };
+})();
+</script>
+</body>
+  </html>
