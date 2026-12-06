@@ -1,4 +1,4 @@
-/// A read-only health check. It shows WHY the app might be failing, without ever showing a secret.
+/}; // A read-only health check.// A read-only health check. It shows WHY the app might be failing, without ever showing a secret.
 // It checks: which settings exist (yes/no only), the SHAPE of the database address and token (never their values),
 // whether the database address can be found, and exactly how the database answers (or why it does not).
 // It reads one key that does not exist and writes nothing. It changes nothing.
